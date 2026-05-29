@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Personal OS — Fleet Tracker</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #070e1b; color: #e8edf2; user-select: none; }
+::-webkit-scrollbar { width: 5px; } ::-webkit-scrollbar-thumb { background: #1a3050; border-radius: 3px; }
+.tab-btn { padding: 6px 18px; border-radius: 8px; border: 1px solid rgba(255,255,255,.1); background: transparent; color: #64748b; cursor: pointer; font-size: 12px; font-weight: 600; letter-spacing: .04em; transition: all .2s; }
+.tab-btn.active { background: rgba(255,255,255,.07); color: #e8edf2; border-color: rgba(255,255,255,.2); }
+.tab-btn:hover:not(.active) { color: #94a3b8; }
+@keyframes fadeIn { from{opacity:0;transform:scale(.96)} to{opacity:1;transform:scale(1)} }
+</style>
+</head>
+<body><div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useMemo } = React;
+const STORAGE_KEY = 'fleet-v5';
+
+/* ─── DATA ────────────────────────────────────────────────────────── */
+
+const INPUTS = [
+  { id:'obsidian', name:'Obsidian Vault',   desc:'700+ notes · Journals · Inbox · Zettelkasten', color:'#a78bfa', emoji:'🔮', layer:0 },
+  { id:'gmail',    name:'Gmail',            desc:'Lenexa · BMSS · Personal',                    color:'#38bdf8', emoji:'📧', layer:0 },
+  { id:'gcal',     name:'Google Calendar',  desc:'All domains · schedule routing',               color:'#4ade80', emoji:'📅', layer:0 },
+  { id:'notion',   name:'Notion',           desc:'Task DBs · MIND MATTER NOTES',                color:'#fbbf24', emoji:'📋', layer:0 },
+  { id:'supabase', name:'Supabase',         desc:'weekly_checkins · habit_pings · ~3,500 vectors',color:'#06b6d4', emoji:'🗄️', layer:0 },
+  { id:'readwise', name:'Readwise',         desc:'Book + article highlights',                   color:'#f97316', emoji:'📚', layer:0 },
+  { id:'garmin',   name:'Garmin / Strava',  desc:'Sleep · body battery · activities',           color:'#e94560', emoji:'💪', layer:0 },
+  { id:'pulse',    name:'Pulse & Check-In', desc:'Daily habit pings + Sunday form',             color:'#c8a96e', emoji:'⚡', layer:0 },
+];
+
+const SKILL_GROUPS = [
+  { id:'writing', label:'Writing & Voice', color:'#a78bfa', items:[
+    { id:'sk-lwa',   name:'Live Writing Asst',    trigger:'n8n 30-min',           desc:'7-section editorial feedback loop. Writes directly to Mind Matter app via Supabase.', layer:1 },
+    { id:'sk-cons',  name:'Consigliere Query',    trigger:'Manual — open query',  desc:'Vault-aware writing queries — notes, voice, thematic links. No agent dependency.', layer:1 },
+    { id:'sk-ebert', name:'Ebert Film Review',    trigger:'"write a review"',     desc:'600-word Substack review template in Khiem\'s voice. Used by Film Review Writer agent.', layer:1 },
+    { id:'sk-zauto', name:'Zettelkasten AL',      trigger:'"append links"',       desc:'Appends [[wiki links]] to concept notes. Drives Zettelkasten Writer agent.', layer:1 },
+  ]},
+  { id:'intel', label:'Intelligence', color:'#38bdf8', items:[
+    { id:'sk-brief', name:'Daily Briefing',       trigger:'Day Synthesizer',      desc:'Briefing format spec — grounding, journal, calendar, tasks, knowledge. Used by Day Synthesizer.', layer:1 },
+    { id:'sk-jsyn',  name:'Journal Synthesis',    trigger:'"recap my week"',      desc:'Journal conventions — rut detection, mood arc, project threads. Used by Journal Scout.', layer:1 },
+    { id:'sk-rskil', name:'Research Scout Skill', trigger:'Daily autonomous',     desc:'Web research protocols — long-term-memory.md queue + return loop. Used by Research Scout.', layer:1 },
+    { id:'sk-audit', name:'Self-Audit Skill',     trigger:'Stop hook',            desc:'Session quality — tool efficiency, goal alignment, logs. Used by Self-Audit agent.', layer:1 },
+  ]},
+  { id:'ops', label:'Ops & Admin', color:'#fb923c', items:[
+    { id:'sk-pdf',   name:'PDF Summariser',       trigger:'"summarise this"',     desc:'Document processing — verbatim quotes, voice-framed, tension flags. Used by Doc Distiller.', layer:1 },
+    { id:'sk-email', name:'Email Digest',         trigger:'"email digest"',       desc:'Triage rules — ACTION/READ/SKIM/FILTERED, supplier priority. Used by Email Triage.', layer:1 },
+    { id:'sk-bmss',  name:'BMSS Order Emails',    trigger:'"draft orders"',       desc:'Supplier email templates — CCA, ALM, Duncans. Drafts only, never sends. Used by BMSS Drafter.', layer:1 },
+    { id:'sk-wci',   name:'Weekly Check-In',      trigger:'Sunday 9pm',           desc:'Check-in form spec. Feeds Sunday Orchestrator + Health OS app.', layer:1 },
+    { id:'sk-rw',    name:'Readwise to Notion',   trigger:'Saturday 9am',         desc:'Highlights → annotated Notion pages + weekend Knowledge Miner sweep.', layer:1 },
+  ]},
+];
+const SKILLS = SKILL_GROUPS.flatMap(g => g.items.map(s => ({ ...s, groupColor: g.color, groupLabel: g.label })));
+
+const AGENTS = [
+  { id:'morning-orch',   name:'Morning Orch.',     fleet:'morning',    phase:'conductor', schedule:'Daily 7am',          isOrch:true, color:'#4ade80', layer:2, fn:'Routes Phase A→B→C. Domain-routes context (Lenexa/BMSS/open) via calendar. Task-completion prompts at close.' },
+  { id:'journal-scout',  name:'Journal Scout',     fleet:'morning',    phase:'A',         schedule:'Phase A — parallel', color:'#86efac', layer:2, fn:'Last 3 days of Obsidian journals → themes, mood arc, rut status, new concepts. Output feeds Knowledge Miner + Day Synthesizer.' },
+  { id:'email-triage',   name:'Email Triage',      fleet:'morning',    phase:'A',         schedule:'Phase A — parallel', color:'#7dd3fc', layer:2, fn:'Gmail → ACTION/READ/SKIM/FILTERED triage. Lenexa + BMSS supplier threads prioritised. Output feeds Day Synthesizer.' },
+  { id:'calendar-fetch', name:'Calendar Fetch',    fleet:'morning',    phase:'A',         schedule:'Phase A — parallel', color:'#6ee7b7', layer:2, fn:'7-day Google Calendar pull → today\'s shape, collisions, domain routing signal for Orchestrator.' },
+  { id:'notion-tasks',   name:'Notion Tasks',      fleet:'morning',    phase:'A',         schedule:'Phase A — parallel', color:'#fde68a', layer:2, fn:'Notion task DB → urgent/soon/by-domain split for Lenexa, BMSS, Celiva, writing. Output feeds Day Synthesizer.' },
+  { id:'inbox-scout',    name:'Inbox Scout',       fleet:'morning',    phase:'A',         schedule:'Phase A — parallel', color:'#fca5a5', layer:2, fn:'Obsidian Inbox scan. If files found, triggers Document Distiller in Phase B with those files as input.' },
+  { id:'knowledge-miner',name:'Knowledge Miner',   fleet:'morning',    phase:'B',         schedule:'Phase B — after A',  color:'#93c5fd', layer:2, fn:'Journal themes → Supabase RAG vectors + Notion + Obsidian search. Surfaces vault connections + Zettelkasten candidates.' },
+  { id:'zettelkasten-w', name:'Zettelkasten Wr.',  fleet:'morning',    phase:'B',         schedule:'Phase B — if conns', color:'#d8b4fe', layer:2, fn:'Knowledge Miner connections → 2–3 permanent concept notes with [[wiki links]] in Obsidian. Weekend: maximally stochastic.' },
+  { id:'doc-distiller',  name:'Doc Distiller',     fleet:'morning',    phase:'B',         schedule:'Phase B — if inbox', color:'#fcd34d', layer:2, fn:'Inbox PDFs/essays → annotated Notion page. Verbatim quotes, voice-framed summary, tension flags.' },
+  { id:'day-synth',      name:'Day Synthesizer',   fleet:'morning',    phase:'C',         schedule:'Phase C — final',    color:'#4ade80', layer:2, fn:'All Phase A+B outputs → daily briefing written to Obsidian Briefings folder. Recommends cuts when over-stacked.' },
+  { id:'sunday-orch',    name:'Sunday Orch.',       fleet:'sunday',     phase:'conductor', schedule:'Weekly 9pm',         isOrch:true, color:'#a78bfa', layer:2, fn:'Reads weekly_checkins from Supabase. Fires health-log + film-review + journal-scout → weekly synthesis.' },
+  { id:'health-log',     name:'Health Log',         fleet:'sunday',     phase:'A',         schedule:'Phase A — parallel', color:'#c4b5fd', layer:2, fn:'Check-in data → structured weekly health log entry written to Obsidian. Feeds Health OS app.' },
+  { id:'film-review-w',  name:'Film Review Wr.',   fleet:'sunday',     phase:'A',         schedule:'Phase A — if movie', color:'#f9a8d4', layer:2, fn:'Movie title + Khiem\'s notes → 600-word Substack-ready review in Khiem\'s voice. Uses Ebert skill.' },
+  { id:'weekly-synth',   name:'Weekly Synthesizer',fleet:'sunday',     phase:'C',         schedule:'Phase C — final',    color:'#a78bfa', layer:2, fn:'7-day journal + health log + film review → journal-feedback.md. 3–5 line top-line written inline.' },
+  { id:'research-scout', name:'Research Scout',    fleet:'standalone', phase:'auto',      schedule:'Daily autonomous',   color:'#38bdf8', layer:2, fn:'long-term-memory.md research queue → web research → findings appended as tomorrow\'s seed entry.' },
+  { id:'self-audit',     name:'Self-Audit',         fleet:'standalone', phase:'auto',      schedule:'Stop hook',          color:'#67e8f9', layer:2, fn:'Session end → tool efficiency + goal alignment check → writes to Automation Logs in Obsidian.' },
+  { id:'readwise-proc',  name:'Readwise Proc.',    fleet:'standalone', phase:'auto',      schedule:'Saturday 9am',       color:'#fdba74', layer:2, fn:'Readwise highlights → annotated Notion pages with context. Feeds weekend Knowledge Miner stochastic sweep.' },
+  { id:'pulse-updater',  name:'Pulse Updater',     fleet:'standalone', phase:'auto',      schedule:'Every 3h',           color:'#fcd34d', layer:2, fn:'habit_pings + Gmail/Calendar deltas → MEMORY.md Sections II & IV only. Cheap, no prose, no Obsidian writes.' },
+  { id:'bmss-drafter',   name:'BMSS Drafter',      fleet:'ondemand',   phase:'manual',    schedule:'Manual',             color:'#fca5a5', layer:2, fn:'Supplier + SKU quantities → Gmail draft orders for CCA, ALM, Duncans. Drafts only, never sends.' },
+];
+
+const APPS = [
+  { id:'app-pos', name:'Personal OS',        url:'https://kh1emnguyen.github.io/personal-os/',         desc:'Mission control hub. Anti-Rut · Pulse · Check-In.',      color:'#6366f1', layer:3 },
+  { id:'app-hos', name:'Health OS',           url:'https://kh1emnguyen.github.io/health-os/',           desc:'Garmin/Strava baselines · sleep · body battery.',        color:'#06b6d4', layer:3 },
+  { id:'app-sto', name:'Stovetop',            url:'https://kh1emnguyen.github.io/stovetop/',            desc:'Project burner matrix — heat + momentum by domain.',     color:'#f97316', layer:3 },
+  { id:'app-nav', name:'Nawarries Hub',       url:'https://kh1emnguyen.github.io/nawarries-hub/',       desc:'BMSS ops — Slow Movers + Swing Trade dashboards.',       color:'#e94560', layer:3 },
+  { id:'app-mm',  name:'Mind Matter Writing', url:'https://kh1emnguyen.github.io/mind-matter-writing/', desc:'Live editorial feedback · 7-section analysis.',          color:'#c8a96e', layer:3 },
+  { id:'app-len', name:'Lenexa Progress',     url:'https://kh1emnguyen.github.io/lenexa-progress/',    desc:'Lenexa contribution log — installations, ops, ASH.',    color:'#d4882a', layer:3 },
+];
+
+/* ─── TYPED EDGES ────────────────────────────────────────────────────
+   Types:
+     feeds    — data source supplies raw data to an agent
+     enables  — skill provides instructions/template that makes agent work
+     triggers — orchestrator fires a sub-agent as part of its run
+     passes   — agent passes processed output to next agent in pipeline
+     writes   — agent (or skill) writes final output to an app
+──────────────────────────────────────────────────────────────────── */
+const EDGES = [
+  // ── feeds: Sources → Agents ────────────────────────────────────
+  {from:'obsidian',  to:'journal-scout',   type:'feeds'},
+  {from:'obsidian',  to:'inbox-scout',     type:'feeds'},
+  {from:'obsidian',  to:'knowledge-miner', type:'feeds'},
+  {from:'obsidian',  to:'research-scout',  type:'feeds'},
+  {from:'gmail',     to:'email-triage',    type:'feeds'},
+  {from:'gmail',     to:'bmss-drafter',    type:'feeds'},
+  {from:'gcal',      to:'calendar-fetch',  type:'feeds'},
+  {from:'notion',    to:'notion-tasks',    type:'feeds'},
+  {from:'notion',    to:'knowledge-miner', type:'feeds'},
+  {from:'notion',    to:'doc-distiller',   type:'feeds'},
+  {from:'supabase',  to:'knowledge-miner', type:'feeds'},
+  {from:'supabase',  to:'sunday-orch',     type:'feeds'},
+  {from:'supabase',  to:'pulse-updater',   type:'feeds'},
+  {from:'supabase',  to:'health-log',      type:'feeds'},
+  {from:'readwise',  to:'readwise-proc',   type:'feeds'},
+  {from:'garmin',    to:'health-log',      type:'feeds'},
+  {from:'pulse',     to:'pulse-updater',   type:'feeds'},
+  {from:'pulse',     to:'supabase',        type:'feeds'},
+
+  // ── enables: Skills → Agents (skill must exist for agent to work) ─
+  {from:'sk-jsyn',   to:'journal-scout',   type:'enables'},
+  {from:'sk-email',  to:'email-triage',    type:'enables'},
+  {from:'sk-brief',  to:'day-synth',       type:'enables'},
+  {from:'sk-ebert',  to:'film-review-w',   type:'enables'},
+  {from:'sk-zauto',  to:'zettelkasten-w',  type:'enables'},
+  {from:'sk-rskil',  to:'research-scout',  type:'enables'},
+  {from:'sk-audit',  to:'self-audit',      type:'enables'},
+  {from:'sk-pdf',    to:'doc-distiller',   type:'enables'},
+  {from:'sk-bmss',   to:'bmss-drafter',    type:'enables'},
+  {from:'sk-wci',    to:'sunday-orch',     type:'enables'},
+  {from:'sk-rw',     to:'readwise-proc',   type:'enables'},
+
+  // ── triggers: Orchestrators → sub-agents ──────────────────────
+  {from:'morning-orch', to:'journal-scout',   type:'triggers'},
+  {from:'morning-orch', to:'email-triage',    type:'triggers'},
+  {from:'morning-orch', to:'calendar-fetch',  type:'triggers'},
+  {from:'morning-orch', to:'notion-tasks',    type:'triggers'},
+  {from:'morning-orch', to:'inbox-scout',     type:'triggers'},
+  {from:'sunday-orch',  to:'health-log',      type:'triggers'},
+  {from:'sunday-orch',  to:'film-review-w',   type:'triggers'},
+  {from:'sunday-orch',  to:'journal-scout',   type:'triggers'},
+
+  // ── passes: Agent → Agent pipeline ────────────────────────────
+  {from:'journal-scout',  to:'knowledge-miner', type:'passes'},
+  {from:'journal-scout',  to:'day-synth',       type:'passes'},
+  {from:'journal-scout',  to:'weekly-synth',    type:'passes'},
+  {from:'inbox-scout',    to:'doc-distiller',   type:'passes'},
+  {from:'knowledge-miner',to:'zettelkasten-w',  type:'passes'},
+  {from:'knowledge-miner',to:'day-synth',       type:'passes'},
+  {from:'email-triage',   to:'day-synth',       type:'passes'},
+  {from:'calendar-fetch', to:'day-synth',       type:'passes'},
+  {from:'notion-tasks',   to:'day-synth',       type:'passes'},
+  {from:'zettelkasten-w', to:'day-synth',       type:'passes'},
+  {from:'doc-distiller',  to:'day-synth',       type:'passes'},
+  {from:'health-log',     to:'weekly-synth',    type:'passes'},
+  {from:'film-review-w',  to:'weekly-synth',    type:'passes'},
+
+  // ── writes: Agents → Apps (final output) ──────────────────────
+  {from:'day-synth',     to:'app-pos',  type:'writes'},
+  {from:'weekly-synth',  to:'app-pos',  type:'writes'},
+  {from:'self-audit',    to:'app-pos',  type:'writes'},
+  {from:'readwise-proc', to:'app-pos',  type:'writes'},
+  {from:'health-log',    to:'app-hos',  type:'writes'},
+  {from:'pulse-updater', to:'app-hos',  type:'writes'},
+  {from:'bmss-drafter',  to:'app-nav',  type:'writes'},
+  {from:'sk-lwa',        to:'app-mm',   type:'writes'},
+];
+
+/* ─── EDGE TYPE CONFIG ───────────────────────────────────────────── */
+const EDGE_TYPES = {
+  feeds:    { color:'rgba(100,116,139,0.55)',  hi:'rgba(148,163,184,0.9)',  label:'Feeds data',      dot:'#64748b' },
+  enables:  { color:'rgba(167,139,250,0.55)',  hi:'rgba(196,181,253,0.95)', label:'Skill enables',   dot:'#a78bfa' },
+  triggers: { color:'rgba(74,222,128,0.45)',   hi:'rgba(134,239,172,0.95)', label:'Orchestrates',    dot:'#4ade80' },
+  passes:   { color:'rgba(96,165,250,0.55)',   hi:'rgba(147,197,253,0.95)', label:'Passes output',   dot:'#60a5fa' },
+  writes:   { color:'rgba(251,146,60,0.55)',   hi:'rgba(253,186,116,0.95)', label:'Writes to app',   dot:'#fb923c' },
+};
+
+/* ─── HELPERS ────────────────────────────────────────────────────── */
+function load() { try { return JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}'); } catch { return {}; } }
+function save(d) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch {} }
+const STEPS = [0,25,50,75,100];
+const ALL_TRACKABLE = [...SKILLS, ...AGENTS, ...APPS];
+function pctColor(p) { return p===100?'#4ade80':p>0?'#fbbf24':'#334155'; }
+function pctBg(p)    { return p===100?'linear-gradient(90deg,#4ade80,#22d3ee)':p>0?'linear-gradient(90deg,#f59e0b,#fbbf24)':'#1a3050'; }
+function hexToRgb(hex) {
+  const r=/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+  return r?`${parseInt(r[1],16)},${parseInt(r[2],16)},${parseInt(r[3],16)}`:null;
+}
+
+/* ─── PROGRESS CONTROL ───────────────────────────────────────────── */
+function PCtrl({ id, pct, onSet, small }) {
+  const idx = STEPS.indexOf(pct);
+  const sz = small ? 16 : 18;
+  const Btn = ({ dir }) => {
+    const disabled = dir==='−'?pct===0:pct===100;
+    const next = dir==='−'?STEPS[Math.max(0,idx-1)]:STEPS[Math.min(4,idx+1)];
+    return <button onClick={e=>{e.stopPropagation();!disabled&&onSet(id,next);}} style={{
+      width:sz,height:sz,borderRadius:4,border:'none',cursor:disabled?'default':'pointer',
+      background:disabled?'transparent':dir==='+'?'rgba(74,222,128,.15)':'rgba(255,255,255,.06)',
+      color:disabled?'#1a3050':dir==='+'?'#4ade80':'#64748b',
+      fontSize:small?11:13,fontWeight:800,display:'flex',alignItems:'center',justifyContent:'center',padding:0,
+    }}>{dir}</button>;
+  };
+  return (
+    <div style={{display:'flex',alignItems:'center',gap:4}}>
+      <Btn dir="−"/>
+      <div style={{flex:1,height:small?2:3,borderRadius:2,background:'#0d2040',overflow:'hidden'}}>
+        <div style={{height:'100%',width:`${pct}%`,background:pctBg(pct),transition:'width .3s'}}/>
+      </div>
+      <span style={{fontSize:small?9:10,fontWeight:700,color:pctColor(pct),minWidth:24,textAlign:'right'}}>{pct}%</span>
+      <Btn dir="+"/>
+    </div>
+  );
+}
+
+/* ─── FLOWCHART VIEW ─────────────────────────────────────────────── */
+function FlowchartView({ progress, onSet }) {
+  const morningAgents = AGENTS.filter(a=>a.fleet==='morning');
+  const sideAgents    = AGENTS.filter(a=>a.fleet!=='morning');
+
+  const Card = ({ item, color, nameSize=11, fnText }) => {
+    const pct = progress[item.id]??0;
+    return (
+      <div style={{background:'rgba(255,255,255,.02)',border:`1px solid ${pct===100?'rgba(74,222,128,.25)':'rgba(255,255,255,.05)'}`,
+        borderLeft:`3px solid ${color||item.color||item.groupColor||'#334155'}`,borderRadius:7,padding:'8px 10px',
+        display:'flex',flexDirection:'column',gap:6}}>
+        <div style={{fontSize:nameSize,fontWeight:600,color:pct===100?'#86efac':'#b0bfcf'}}>{pct===100&&'✅ '}{item.name}</div>
+        {fnText && <p style={{fontSize:9,color:'#3d5470',lineHeight:1.4}}>{item.fn||item.desc||item.trigger}</p>}
+        <PCtrl id={item.id} pct={pct} onSet={onSet} small />
+      </div>
+    );
+  };
+
+  const SectionBox = ({ title, sub, color, items }) => {
+    const avg = Math.round(items.reduce((s,a)=>s+(progress[a.id]??0),0)/items.length);
+    return (
+      <div style={{background:'rgba(255,255,255,.015)',border:`1px solid rgba(255,255,255,.06)`,borderTop:`2px solid ${color}`,borderRadius:10,padding:'12px',display:'flex',flexDirection:'column',gap:7}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+          <div><span style={{fontSize:11,fontWeight:700,color}}>{title}</span><span style={{fontSize:9,color:'#334155',marginLeft:6}}>{sub}</span></div>
+          <span style={{fontSize:10,fontWeight:700,color:pctColor(avg),background:'rgba(255,255,255,.04)',border:'1px solid rgba(255,255,255,.07)',borderRadius:20,padding:'2px 7px'}}>{avg}%</span>
+        </div>
+        <div style={{display:'flex',flexDirection:'column',gap:5}}>
+          {items.map(a=><Card key={a.id} item={a} color={a.color} fnText />)}
+        </div>
+      </div>
+    );
+  };
+
+  const PhaseDivider = ({ label }) => (
+    <div style={{display:'flex',alignItems:'center',gap:6,margin:'3px 0'}}>
+      <div style={{flex:1,height:1,background:'#1a3050'}}/>
+      <span style={{fontSize:8,color:'#1e3a5f',letterSpacing:'.06em',whiteSpace:'nowrap'}}>{label} ↓</span>
+      <div style={{flex:1,height:1,background:'#1a3050'}}/>
+    </div>
+  );
+
+  const Arrow = ({ label }) => (
+    <div style={{display:'flex',flexDirection:'column',alignItems:'center',padding:'3px 0'}}>
+      <div style={{width:1,height:10,background:'#1a3050'}}/>
+      <span style={{fontSize:8,color:'#263d5a',letterSpacing:'.06em'}}>{label} ▼</span>
+    </div>
+  );
+
+  const morningAvg = Math.round(morningAgents.reduce((s,a)=>s+(progress[a.id]??0),0)/morningAgents.length);
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',gap:0,overflow:'auto',maxHeight:'calc(100vh - 130px)',padding:'16px 20px'}}>
+      <div style={{background:'rgba(255,255,255,.01)',border:'1px solid rgba(255,255,255,.05)',borderRadius:10,padding:'12px',marginBottom:4}}>
+        <div style={{fontSize:9,fontWeight:700,letterSpacing:'.08em',color:'#334155',marginBottom:8}}>📥 DATA SOURCES</div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(160px,1fr))',gap:6}}>
+          {INPUTS.map(n=>(
+            <div key={n.id} style={{background:'rgba(255,255,255,.025)',border:`1px solid rgba(255,255,255,.06)`,borderTop:`2px solid ${n.color}`,borderRadius:7,padding:'8px 10px'}}>
+              <div style={{fontSize:11,fontWeight:600,color:'#94a3b8'}}>{n.emoji} {n.name}</div>
+              <div style={{fontSize:9,color:'#263d5a',marginTop:2}}>{n.desc}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <Arrow label="feeds into" />
+      <div style={{background:'rgba(255,255,255,.01)',border:'1px solid rgba(255,255,255,.05)',borderRadius:10,padding:'12px',marginBottom:4}}>
+        <div style={{fontSize:9,fontWeight:700,letterSpacing:'.08em',color:'#334155',marginBottom:8}}>📖 SKILLS LAYER</div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10}}>
+          {SKILL_GROUPS.map(g=>{
+            const avg=Math.round(g.items.reduce((s,i)=>s+(progress[i.id]??0),0)/g.items.length);
+            return (
+              <div key={g.id} style={{background:'rgba(255,255,255,.015)',border:'1px solid rgba(255,255,255,.05)',borderTop:`2px solid ${g.color}`,borderRadius:9,padding:'10px',display:'flex',flexDirection:'column',gap:6}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                  <span style={{fontSize:11,fontWeight:700,color:g.color}}>{g.label}</span>
+                  <span style={{fontSize:9,fontWeight:700,color:pctColor(avg)}}>{avg}%</span>
+                </div>
+                {g.items.map(sk=><Card key={sk.id} item={sk} color={g.color} />)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <Arrow label="enable agents" />
+      <div style={{background:'rgba(255,255,255,.01)',border:'1px solid rgba(255,255,255,.05)',borderRadius:10,padding:'12px',marginBottom:4}}>
+        <div style={{fontSize:9,fontWeight:700,letterSpacing:'.08em',color:'#334155',marginBottom:8}}>🤖 AGENT FLEET</div>
+        <div style={{display:'grid',gridTemplateColumns:'3fr 2fr',gap:12}}>
+          <div style={{background:'rgba(74,222,128,.03)',border:'1px solid rgba(74,222,128,.12)',borderTop:'2px solid #4ade80',borderRadius:10,padding:'12px',display:'flex',flexDirection:'column',gap:6}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+              <span style={{fontSize:11,fontWeight:700,color:'#4ade80'}}>Morning Fleet</span>
+              <span style={{fontSize:9,fontWeight:700,color:pctColor(morningAvg)}}>{morningAvg}%</span>
+            </div>
+            {morningAgents.filter(a=>a.phase==='conductor').map(a=><Card key={a.id} item={a} color={a.color} fnText />)}
+            <PhaseDivider label="PHASE A — parallel" />
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:5}}>
+              {morningAgents.filter(a=>a.phase==='A').map(a=><Card key={a.id} item={a} color={a.color} />)}
+            </div>
+            <PhaseDivider label="PHASE B — after A" />
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:5}}>
+              {morningAgents.filter(a=>a.phase==='B').map(a=><Card key={a.id} item={a} color={a.color} />)}
+            </div>
+            <PhaseDivider label="PHASE C — synthesis" />
+            {morningAgents.filter(a=>a.phase==='C').map(a=><Card key={a.id} item={a} color={a.color} fnText />)}
+          </div>
+          <div style={{display:'flex',flexDirection:'column',gap:8}}>
+            {[
+              {title:'Sunday Fleet',sub:'Weekly 9pm',color:'#a78bfa',items:sideAgents.filter(a=>a.fleet==='sunday')},
+              {title:'Standalone Autonomous',sub:'Background',color:'#38bdf8',items:sideAgents.filter(a=>a.fleet==='standalone'&&a.phase==='auto')},
+              {title:'On-Demand',sub:'Manual',color:'#fb923c',items:sideAgents.filter(a=>a.phase==='manual')},
+            ].map(s=><SectionBox key={s.title} {...s} />)}
+          </div>
+        </div>
+      </div>
+      <Arrow label="write to" />
+      <div style={{background:'rgba(255,255,255,.01)',border:'1px solid rgba(255,255,255,.05)',borderRadius:10,padding:'12px'}}>
+        <div style={{fontSize:9,fontWeight:700,letterSpacing:'.08em',color:'#334155',marginBottom:8}}>🚀 APPS & OUTPUTS</div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(220px,1fr))',gap:8}}>
+          {APPS.map(a=>{
+            const pct=progress[a.id]??0;
+            return (
+              <div key={a.id} onClick={()=>a.url&&window.open(a.url,'_blank')}
+                style={{background:'rgba(255,255,255,.025)',border:`1px solid ${pct===100?'rgba(74,222,128,.3)':'rgba(255,255,255,.06)'}`,borderTop:`2px solid ${a.color}`,borderRadius:8,padding:'10px 12px',display:'flex',flexDirection:'column',gap:7,cursor:a.url?'pointer':'default'}}>
+                <div style={{fontSize:12,fontWeight:700,color:pct===100?'#86efac':'#c8d5e8'}}>{pct===100&&'✅ '}{a.name}{a.url&&' ↗'}</div>
+                <p style={{fontSize:9,color:'#3d5470'}}>{a.desc}</p>
+                <PCtrl id={a.id} pct={pct} onSet={onSet} small />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── NETWORK VIEW ───────────────────────────────────────────────── */
+
+const ALL_NODES = [
+  ...INPUTS.map(n=>({...n, type:'source',  trackable:false})),
+  ...SKILLS.map(s=>({...s, color:s.groupColor, type:'skill', trackable:true})),
+  ...AGENTS.map(a=>({...a, type:'agent',   trackable:true})),
+  ...APPS.map(a=>({...a,   type:'app',     trackable:true})),
+];
+
+function nodeRadius(n) {
+  if (n.isOrch)          return 28;
+  if (n.type==='source') return 20;
+  if (n.type==='app')    return 22;
+  return 18;
+}
+
+function runForce(nodes, links, W, H, iterations=700) {
+  const layerCounts = {};
+  nodes.forEach(n => { layerCounts[n.layer] = (layerCounts[n.layer]||0)+1; });
+  const seen = {};
+  nodes.forEach(n => {
+    seen[n.layer] = seen[n.layer]||0;
+    n.x = (W*0.05) + (W*0.9)*(seen[n.layer]+0.5)/layerCounts[n.layer];
+    n.y = (H*0.06) + (H*0.88)*n.layer/3;
+    seen[n.layer]++;
+    n.vx = 0; n.vy = 0;
+  });
+  const nodeMap = {};
+  nodes.forEach(n => nodeMap[n.id]=n);
+  for (let iter=0; iter<iterations; iter++) {
+    const alpha = Math.pow(1-iter/iterations, 0.6);
+    for (let i=0;i<nodes.length;i++) {
+      for (let j=i+1;j<nodes.length;j++) {
+        const a=nodes[i],b=nodes[j];
+        const dx=b.x-a.x, dy=b.y-a.y, d=Math.sqrt(dx*dx+dy*dy)||0.01;
+        const f=Math.min(14000/(d*d),80)*alpha;
+        a.vx-=f*dx/d; a.vy-=f*dy/d; b.vx+=f*dx/d; b.vy+=f*dy/d;
+      }
+    }
+    links.forEach(e => {
+      const s=nodeMap[e.from],t=nodeMap[e.to]; if(!s||!t)return;
+      const dx=t.x-s.x, dy=t.y-s.y, d=Math.sqrt(dx*dx+dy*dy)||0.01;
+      const ideal=220+Math.abs(s.layer-t.layer)*80;
+      const f=(d-ideal)*0.025*alpha;
+      s.vx+=f*dx/d; s.vy+=f*dy/d; t.vx-=f*dx/d; t.vy-=f*dy/d;
+    });
+    nodes.forEach(n => {
+      const ty=(H*0.06)+(H*0.88)*n.layer/3;
+      n.vy+=(ty-n.y)*0.008*alpha; n.vx+=(W/2-n.x)*0.0003;
+      n.vx*=0.82; n.vy*=0.82;
+      n.x=Math.max(60,Math.min(W-60,n.x+n.vx));
+      n.y=Math.max(60,Math.min(H-60,n.y+n.vy));
+    });
+  }
+  return nodes;
+}
+
+function computeFit(positions, svgW, svgH, pad=80) {
+  const xs=Object.values(positions).map(p=>p.x);
+  const ys=Object.values(positions).map(p=>p.y);
+  const minX=Math.min(...xs)-pad, maxX=Math.max(...xs)+pad;
+  const minY=Math.min(...ys)-pad, maxY=Math.max(...ys)+pad;
+  const s=Math.min(svgW/(maxX-minX), svgH/(maxY-minY), 1);
+  return {x:(svgW-(maxX-minX)*s)/2-minX*s, y:(svgH-(maxY-minY)*s)/2-minY*s, s};
+}
+
+function NetworkView({ progress, onSet }) {
+  const svgRef       = useRef(null);
+  const containerRef = useRef(null);
+  const [size, setSize]         = useState({w:1200,h:800});
+  const [selected, setSelected] = useState(null);
+  const [positions, setPositions] = useState(null);
+  const [dragging, setDragging] = useState(null);
+  const [panning, setPanning]   = useState(null);
+  const [hoveredNode, setHoveredNode] = useState(null);
+  const [vp, setVp]             = useState({x:0,y:0,s:1});
+  const [fitVp, setFitVp]       = useState({x:0,y:0,s:1});
+  // Which edge types are visible (all on by default)
+  const [visibleTypes, setVisibleTypes] = useState(new Set(Object.keys(EDGE_TYPES)));
+
+  useEffect(() => {
+    const el = containerRef.current; if(!el)return;
+    const update = ()=>setSize({w:el.clientWidth,h:el.clientHeight});
+    update();
+    const ro = new ResizeObserver(update); ro.observe(el);
+    return ()=>ro.disconnect();
+  },[]);
+
+  useEffect(()=>{
+    if(!size.w)return;
+    const svgH=size.h-80;
+    const nodes=ALL_NODES.map(n=>({...n}));
+    runForce(nodes, EDGES, size.w*4, svgH*3, 700);
+    const pos={};
+    nodes.forEach(n=>{pos[n.id]={x:n.x,y:n.y};});
+    setPositions(pos);
+    const fit=computeFit(pos, size.w, svgH);
+    setVp(fit); setFitVp(fit);
+  },[size.w]);
+
+  // Non-passive wheel zoom
+  useEffect(()=>{
+    const svg=svgRef.current; if(!svg)return;
+    function onWheel(e){
+      e.preventDefault();
+      const rect=svg.getBoundingClientRect();
+      const mx=e.clientX-rect.left, my=e.clientY-rect.top;
+      const fac=e.deltaY>0?0.88:1.14;
+      setVp(v=>{const ns=Math.min(4,Math.max(0.15,v.s*fac));return{x:mx-(mx-v.x)*(ns/v.s),y:my-(my-v.y)*(ns/v.s),s:ns};});
+    }
+    svg.addEventListener('wheel',onWheel,{passive:false});
+    return()=>svg.removeEventListener('wheel',onWheel);
+  },[]);
+
+  // Keyboard nav
+  useEffect(()=>{
+    function onKey(e){
+      const step=50;
+      if(e.key==='ArrowLeft')        {e.preventDefault();setVp(v=>({...v,x:v.x+step}));}
+      else if(e.key==='ArrowRight')  {e.preventDefault();setVp(v=>({...v,x:v.x-step}));}
+      else if(e.key==='ArrowUp')     {e.preventDefault();setVp(v=>({...v,y:v.y+step}));}
+      else if(e.key==='ArrowDown')   {e.preventDefault();setVp(v=>({...v,y:v.y-step}));}
+      else if(e.key==='='||e.key==='+') setVp(v=>({...v,s:Math.min(4,v.s*1.2)}));
+      else if(e.key==='-')           setVp(v=>({...v,s:Math.max(0.15,v.s/1.2)}));
+      else if(e.key==='0')           setVp(fitVp);
+      else if(e.key==='Escape')      setSelected(null);
+    }
+    window.addEventListener('keydown',onKey);
+    return()=>window.removeEventListener('keydown',onKey);
+  },[fitVp]);
+
+  const nodeMap = useMemo(()=>{const m={};ALL_NODES.forEach(n=>m[n.id]=n);return m;},[]);
+
+  // Direct neighbours for hover highlight
+  const connectedIds = useMemo(()=>{
+    if(!hoveredNode)return null;
+    const set=new Set([hoveredNode]);
+    EDGES.forEach(e=>{if(e.from===hoveredNode)set.add(e.to);if(e.to===hoveredNode)set.add(e.from);});
+    return set;
+  },[hoveredNode]);
+
+  // Predecessor completeness — only 'enables' and 'passes' edges block progress
+  function predecessorsComplete(nodeId) {
+    return EDGES
+      .filter(e=>(e.type==='enables'||e.type==='passes') && e.to===nodeId)
+      .every(e=>{
+        const n=nodeMap[e.from]; if(!n||!n.trackable)return true;
+        return (progress[e.from]??0)===100;
+      });
+  }
+
+  // What a node needs (incomplete enables/passes predecessors)
+  function getNeeds(nodeId) {
+    return EDGES
+      .filter(e=>(e.type==='enables'||e.type==='passes') && e.to===nodeId)
+      .map(e=>({...nodeMap[e.from], edgeType:e.type}))
+      .filter(n=>n&&n.trackable&&(progress[n.id]??0)<100);
+  }
+
+  // What a node unlocks (enables/passes successors not yet complete)
+  function getUnlocks(nodeId) {
+    return EDGES
+      .filter(e=>(e.type==='enables'||e.type==='passes') && e.from===nodeId)
+      .map(e=>({...nodeMap[e.to], edgeType:e.type}))
+      .filter(n=>n);
+  }
+
+  function handleNodeMouseDown(e, nodeId) {
+    e.preventDefault(); e.stopPropagation();
+    setDragging({id:nodeId});
+  }
+  function handleSvgMouseDown(e) {
+    setPanning({sx:e.clientX,sy:e.clientY,vx:vp.x,vy:vp.y});
+  }
+  function handleMouseMove(e) {
+    if(dragging){
+      const rect=svgRef.current.getBoundingClientRect();
+      const cx=(e.clientX-rect.left-vp.x)/vp.s, cy=(e.clientY-rect.top-vp.y)/vp.s;
+      setPositions(prev=>({...prev,[dragging.id]:{x:cx,y:cy}}));
+    } else if(panning){
+      setVp(v=>({...v,x:panning.vx+(e.clientX-panning.sx),y:panning.vy+(e.clientY-panning.sy)}));
+    }
+  }
+  function handleMouseUp(){setDragging(null);setPanning(null);}
+
+  function toggleType(type) {
+    setVisibleTypes(prev=>{
+      const next=new Set(prev);
+      if(next.has(type))next.delete(type); else next.add(type);
+      return next;
+    });
+  }
+
+  if(!positions) return <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100%',color:'#334155',fontSize:13}}>Calculating layout…</div>;
+
+  const selNode=selected?nodeMap[selected]:null;
+  const selPct =selected?(progress[selected]??0):0;
+  const svgH   =size.h-80;
+
+  function edgePath(sx,sy,tx,ty){
+    const mx=(sx+tx)/2,my=(sy+ty)/2,dx=tx-sx,dy=ty-sy,d=Math.sqrt(dx*dx+dy*dy)||1;
+    return `M${sx},${sy} Q${mx-dy*.25},${my+dx*.25} ${tx},${ty}`;
+  }
+
+  const zBtn=extra=>({width:30,height:30,borderRadius:7,border:'1px solid rgba(255,255,255,.13)',background:'rgba(10,22,40,.9)',color:'#94a3b8',cursor:'pointer',fontSize:16,fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center',backdropFilter:'blur(4px)',...extra});
+
+  return (
+    <div style={{display:'flex',height:'calc(100vh - 130px)',overflow:'hidden'}}>
+      <div ref={containerRef} style={{flex:1,position:'relative',overflow:'hidden'}}>
+        <svg ref={svgRef} width={size.w} height={svgH}
+          onMouseDown={handleSvgMouseDown} onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp} onMouseLeave={handleMouseUp}
+          style={{display:'block',cursor:dragging?'grabbing':panning?'grabbing':'grab',userSelect:'none'}}>
+          <defs>
+            {/* One arrowhead marker per edge type */}
+            {Object.entries(EDGE_TYPES).map(([type,cfg])=>(
+              <marker key={type} id={`arr-${type}`} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+                <polygon points="0 0, 7 3.5, 0 7" fill={cfg.dot} opacity="0.7"/>
+              </marker>
+            ))}
+            <marker id="arr-hi" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+              <polygon points="0 0, 7 3.5, 0 7" fill="white" opacity="0.9"/>
+            </marker>
+          </defs>
+
+          <g transform={`translate(${vp.x},${vp.y}) scale(${vp.s})`}>
+            {/* Layer bands */}
+            {[{l:0,label:'DATA SOURCES'},{l:1,label:'SKILLS'},{l:2,label:'AGENTS'},{l:3,label:'APPS'}].map((band,i)=>(
+              <g key={band.l}>
+                <rect x={0} y={Math.max(0,svgH*band.l/3-svgH*0.1)} width={size.w*4} height={svgH*0.21}
+                  fill={`rgba(255,255,255,${[.008,.006,.01,.008][i]})`}/>
+                <text x={10} y={svgH*band.l/3+14} fill="#1a3050" fontSize={9} fontWeight={700} letterSpacing={2}>{band.label}</text>
+              </g>
+            ))}
+
+            {/* Edges */}
+            {EDGES.map((edge,i)=>{
+              if(!visibleTypes.has(edge.type))return null;
+              const sp=positions[edge.from],tp=positions[edge.to];
+              if(!sp||!tp)return null;
+              const sn=nodeMap[edge.from],tn=nodeMap[edge.to];
+              if(!sn||!tn)return null;
+              const sr=nodeRadius(sn),tr=nodeRadius(tn);
+              const dx=tp.x-sp.x,dy=tp.y-sp.y,d=Math.sqrt(dx*dx+dy*dy)||1;
+              const sx=sp.x+(dx/d)*sr, sy=sp.y+(dy/d)*sr;
+              const tx=tp.x-(dx/d)*(tr+6), ty=tp.y-(dy/d)*(tr+6);
+              const cfg=EDGE_TYPES[edge.type];
+              const isHi=hoveredNode&&connectedIds.has(edge.from)&&connectedIds.has(edge.to);
+              const isDim=hoveredNode&&!isHi;
+              // Also highlight enables edges when selected node needs them
+              const isBlocking=selNode&&getNeeds(selNode.id).some(n=>n.id===edge.from)&&edge.to===selNode.id;
+              return (
+                <path key={i} d={edgePath(sx,sy,tx,ty)} fill="none"
+                  stroke={isHi?cfg.hi:isBlocking?'#e94560':isDim?'rgba(255,255,255,.02)':cfg.color}
+                  strokeWidth={isHi?2:isBlocking?1.5:.9}
+                  markerEnd={isHi?'url(#arr-hi)':`url(#arr-${edge.type})`}
+                  style={{transition:'stroke .18s,stroke-width .18s'}}/>
+              );
+            })}
+
+            {/* Nodes */}
+            {ALL_NODES.map(n=>{
+              const pos=positions[n.id]; if(!pos)return null;
+              const r=nodeRadius(n);
+              const pct=n.trackable?(progress[n.id]??0):100;
+              const circ=2*Math.PI*r, dash=circ*(pct/100);
+              const isSel=selected===n.id, isHov=hoveredNode===n.id;
+              const isDim=hoveredNode&&!connectedIds.has(n.id)&&!isHov;
+              // Blocked = has incomplete 'enables' or 'passes' predecessor
+              const isBlk=n.trackable&&!predecessorsComplete(n.id)&&pct<100;
+              const ring=pct===100?'#4ade80':pct>0?'#fbbf24':'#e94560';
+              return (
+                <g key={n.id} transform={`translate(${pos.x},${pos.y})`}
+                  onMouseDown={e=>handleNodeMouseDown(e,n.id)}
+                  onClick={()=>setSelected(selected===n.id?null:n.id)}
+                  onMouseEnter={()=>setHoveredNode(n.id)}
+                  onMouseLeave={()=>setHoveredNode(null)}
+                  style={{cursor:'pointer',opacity:isDim?.15:1,transition:'opacity .15s'}}>
+                  {isSel&&<circle r={r+7} fill="none" stroke={n.color} strokeWidth={1.5} opacity={.3}/>}
+                  {isBlk&&<circle r={r+4} fill="none" stroke="#e94560" strokeWidth={1} strokeDasharray="3 3" opacity={.6}/>}
+                  <circle r={r} fill={`rgba(${hexToRgb(n.color)||'100,100,100'},.13)`}
+                    stroke={isSel?n.color:isHov?n.color:'rgba(255,255,255,.13)'}
+                    strokeWidth={isSel?2.5:isHov?1.5:1}/>
+                  {n.trackable&&<circle r={r} fill="none" stroke={ring} strokeWidth={2.5}
+                    strokeDasharray={`${dash} ${circ-dash}`} strokeDashoffset={circ/4}
+                    strokeLinecap="round" opacity={.85}/>}
+                  <text textAnchor="middle" dominantBaseline="middle"
+                    fontSize={n.type==='source'?12:9} fill={n.color} fontWeight={700}>
+                    {n.type==='source'?n.emoji:n.name.substring(0,2).toUpperCase()}
+                  </text>
+                  <text textAnchor="middle" y={r+11} fontSize={8}
+                    fill={isSel||isHov?'#e8edf2':'#64748b'}
+                    fontWeight={isSel?700:400}
+                    style={{transition:'fill .15s',pointerEvents:'none'}}>
+                    {n.name.length>15?n.name.substring(0,14)+'…':n.name}
+                  </text>
+                  {n.trackable&&pct>0&&
+                    <text textAnchor="middle" y={r+20} fontSize={7} fill={ring} fontWeight={700}>{pct}%</text>}
+                </g>
+              );
+            })}
+          </g>
+        </svg>
+
+        {/* Zoom controls */}
+        <div style={{position:'absolute',top:10,right:12,display:'flex',flexDirection:'column',gap:4,zIndex:10}}>
+          <button style={zBtn()} onClick={()=>setVp(v=>({...v,s:Math.min(4,v.s*1.2)}))} title="Zoom in (+)">+</button>
+          <button style={zBtn()} onClick={()=>setVp(v=>({...v,s:Math.max(0.15,v.s/1.2)}))} title="Zoom out (−)">−</button>
+          <button style={zBtn({fontSize:14})} onClick={()=>setVp(fitVp)} title="Fit all (0)">⌂</button>
+          <div style={{fontSize:9,color:'#334155',textAlign:'center',marginTop:2}}>{Math.round(vp.s*100)}%</div>
+        </div>
+
+        {/* Legend / edge type filters */}
+        <div style={{position:'absolute',bottom:8,left:10,display:'flex',gap:6,alignItems:'center',flexWrap:'wrap',background:'rgba(7,14,27,.8)',padding:'6px 10px',borderRadius:8,backdropFilter:'blur(4px)'}}>
+          {Object.entries(EDGE_TYPES).map(([type,cfg])=>(
+            <button key={type} onClick={()=>toggleType(type)}
+              style={{display:'flex',alignItems:'center',gap:4,background:'none',border:`1px solid ${visibleTypes.has(type)?cfg.dot:'#1a3050'}`,borderRadius:5,padding:'2px 7px',cursor:'pointer',opacity:visibleTypes.has(type)?1:.4,transition:'all .15s'}}>
+              <div style={{width:16,height:2,background:cfg.dot,borderRadius:1}}/>
+              <span style={{fontSize:9,color:visibleTypes.has(type)?cfg.dot:'#334155',fontWeight:600}}>{cfg.label}</span>
+            </button>
+          ))}
+          <span style={{fontSize:9,color:'#263d5a',marginLeft:4}}>Drag · Scroll/±/arrows · Click node · Esc to deselect</span>
+        </div>
+      </div>
+
+      {/* Detail panel */}
+      {selNode&&(
+        <div style={{width:272,background:'#0a1628',borderLeft:'1px solid rgba(255,255,255,.07)',padding:'16px',overflowY:'auto',display:'flex',flexDirection:'column',gap:12,animation:'fadeIn .15s ease',flexShrink:0}}>
+          {/* Title */}
+          <div>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:4}}>
+              <div style={{fontSize:14,fontWeight:700,color:selNode.color,flex:1,lineHeight:1.3}}>{selNode.name}</div>
+              {selNode.url&&<a href={selNode.url} target="_blank" rel="noopener" style={{fontSize:11,color:selNode.color,textDecoration:'none',marginLeft:8,flexShrink:0}}>↗ Open</a>}
+            </div>
+            <div style={{fontSize:9,color:'#334155',marginBottom:8,textTransform:'uppercase',letterSpacing:'.07em'}}>
+              {selNode.type}
+              {selNode.layer===1&&` · ${selNode.groupLabel}`}
+              {selNode.fleet&&` · ${selNode.fleet} fleet`}
+              {selNode.phase&&selNode.phase!=='conductor'&&` · phase ${selNode.phase}`}
+              {selNode.schedule&&` · ${selNode.schedule}`}
+            </div>
+            <p style={{fontSize:11,color:'#64748b',lineHeight:1.6}}>{selNode.desc||selNode.fn||selNode.trigger||''}</p>
+          </div>
+
+          {/* Completion */}
+          {selNode.trackable&&(
+            <div style={{background:'rgba(255,255,255,.03)',border:'1px solid rgba(255,255,255,.08)',borderRadius:8,padding:'12px',display:'flex',flexDirection:'column',gap:8}}>
+              <div style={{fontSize:9,color:'#334155',fontWeight:700,letterSpacing:'.06em'}}>COMPLETION</div>
+              <PCtrl id={selNode.id} pct={selPct} onSet={onSet}/>
+            </div>
+          )}
+
+          {/* NEEDS — what must be done first */}
+          {(()=>{
+            const needs=getNeeds(selNode.id);
+            if(!needs.length)return null;
+            return (
+              <div>
+                <div style={{fontSize:9,color:'#e94560',fontWeight:700,letterSpacing:'.06em',marginBottom:6}}>
+                  ⚠ NEEDS FIRST ({needs.length})
+                </div>
+                {needs.map(n=>{
+                  const pp=progress[n.id]??0;
+                  const cfg=EDGE_TYPES[n.edgeType];
+                  return (
+                    <div key={n.id} onClick={()=>setSelected(n.id)}
+                      style={{display:'flex',alignItems:'center',gap:6,padding:'4px 0',borderBottom:'1px solid rgba(255,255,255,.04)',cursor:'pointer'}}>
+                      <div style={{width:6,height:6,borderRadius:'50%',background:cfg.dot,flexShrink:0}}/>
+                      <span style={{fontSize:10,color:'#94a3b8',flex:1}}>{n.name}</span>
+                      <span style={{fontSize:8,color:cfg.dot,fontWeight:600,marginRight:4}}>{cfg.label}</span>
+                      <span style={{fontSize:9,color:pctColor(pp),fontWeight:700}}>{pp}%</span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {/* UNLOCKS — what this enables downstream */}
+          {(()=>{
+            const unlocks=getUnlocks(selNode.id);
+            if(!unlocks.length)return null;
+            return (
+              <div>
+                <div style={{fontSize:9,color:'#4ade80',fontWeight:700,letterSpacing:'.06em',marginBottom:6}}>
+                  UNLOCKS ({unlocks.length})
+                </div>
+                {unlocks.map(n=>{
+                  const pp=n.trackable?(progress[n.id]??0):null;
+                  const cfg=EDGE_TYPES[n.edgeType];
+                  return (
+                    <div key={n.id+'u'} onClick={()=>setSelected(n.id)}
+                      style={{display:'flex',alignItems:'center',gap:6,padding:'4px 0',borderBottom:'1px solid rgba(255,255,255,.04)',cursor:'pointer'}}>
+                      <div style={{width:6,height:6,borderRadius:'50%',background:cfg.dot,flexShrink:0}}/>
+                      <span style={{fontSize:10,color:'#94a3b8',flex:1}}>{n.name}</span>
+                      <span style={{fontSize:8,color:cfg.dot,fontWeight:600,marginRight:4}}>{cfg.label}</span>
+                      {pp!==null&&<span style={{fontSize:9,color:pctColor(pp),fontWeight:700}}>{pp}%</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {/* All connections by type */}
+          {(()=>{
+            const incoming=EDGES.filter(e=>e.to===selNode.id&&(e.type==='feeds'||e.type==='triggers'));
+            const outgoing=EDGES.filter(e=>e.from===selNode.id&&e.type==='writes');
+            return (
+              <>
+                {incoming.length>0&&(
+                  <div>
+                    <div style={{fontSize:9,color:'#334155',fontWeight:700,letterSpacing:'.06em',marginBottom:5}}>RECEIVES FROM ({incoming.length})</div>
+                    {incoming.map((e,i)=>{
+                      const n=nodeMap[e.from]; if(!n)return null;
+                      const cfg=EDGE_TYPES[e.type];
+                      return (
+                        <div key={i} onClick={()=>setSelected(n.id)}
+                          style={{display:'flex',alignItems:'center',gap:6,padding:'3px 0',borderBottom:'1px solid rgba(255,255,255,.04)',cursor:'pointer'}}>
+                          <div style={{width:5,height:5,borderRadius:'50%',background:cfg.dot,flexShrink:0}}/>
+                          <span style={{fontSize:10,color:'#94a3b8',flex:1}}>{n.name}</span>
+                          <span style={{fontSize:8,color:cfg.dot,fontWeight:600}}>{cfg.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {outgoing.length>0&&(
+                  <div>
+                    <div style={{fontSize:9,color:'#334155',fontWeight:700,letterSpacing:'.06em',marginBottom:5}}>WRITES TO ({outgoing.length})</div>
+                    {outgoing.map((e,i)=>{
+                      const n=nodeMap[e.to]; if(!n)return null;
+                      return (
+                        <div key={i} onClick={()=>setSelected(n.id)}
+                          style={{display:'flex',alignItems:'center',gap:6,padding:'3px 0',borderBottom:'1px solid rgba(255,255,255,.04)',cursor:'pointer'}}>
+                          <div style={{width:5,height:5,borderRadius:'50%',background:'#fb923c',flexShrink:0}}/>
+                          <span style={{fontSize:10,color:'#94a3b8',flex:1}}>{n.name}</span>
+                          <span style={{fontSize:8,color:'#fb923c',fontWeight:600}}>writes to app</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            );
+          })()}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─── ROOT APP ───────────────────────────────────────────────────── */
+function App() {
+  const [progress, setProgress] = useState(load);
+  const [view, setView] = useState('network');
+
+  function onSet(id, pct) {
+    setProgress(prev=>{const next={...prev,[id]:pct};save(next);return next;});
+  }
+
+  const total    = ALL_TRACKABLE.length;
+  const complete = ALL_TRACKABLE.filter(i=>(progress[i.id]??0)===100).length;
+  const inProg   = ALL_TRACKABLE.filter(i=>{const p=progress[i.id]??0;return p>0&&p<100;}).length;
+  const avg      = Math.round(ALL_TRACKABLE.reduce((s,i)=>s+(progress[i.id]??0),0)/total);
+
+  const DEADLINE = new Date('2026-06-01T21:00:00+10:00');
+  const [now]    = useState(new Date());
+  const remain   = Math.max(0,DEADLINE-now);
+  const days     = Math.floor(remain/86400000);
+  const hours    = Math.floor((remain%86400000)/3600000);
+
+  return (
+    <div style={{minHeight:'100vh',display:'flex',flexDirection:'column'}}>
+      <header style={{background:'linear-gradient(135deg,#0d1b2a,#1a2e44)',borderBottom:'1px solid rgba(255,255,255,.06)',padding:'12px 20px',flexShrink:0}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,flexWrap:'wrap'}}>
+          <div style={{display:'flex',alignItems:'center',gap:16}}>
+            <div>
+              <div style={{fontSize:15,fontWeight:700,letterSpacing:'-.02em'}}>⬡ Personal OS — Fleet Tracker</div>
+              <div style={{fontSize:10,color:'#334155',marginTop:1}}>{total} tracked · {INPUTS.length} sources · {EDGES.length} edges · auto-saved</div>
+            </div>
+            <div style={{display:'flex',gap:4,background:'rgba(255,255,255,.04)',borderRadius:10,padding:3}}>
+              {[['network','🕸 Network'],['flowchart','📊 Flowchart']].map(([v,l])=>(
+                <button key={v} className={`tab-btn${view===v?' active':''}`} onClick={()=>setView(v)}>{l}</button>
+              ))}
+            </div>
+          </div>
+          <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+            {[
+              {label:'Overall',   val:`${avg}%`,        color:avg>=75?'#4ade80':avg>=40?'#fbbf24':'#e94560'},
+              {label:'Complete',  val:`${complete}/${total}`, color:'#4ade80'},
+              {label:'In Prog',   val:inProg,            color:'#fbbf24'},
+              {label:`${days}d ${hours}h`, val:'to deadline', color:days<=2?'#e94560':days<=5?'#fbbf24':'#4ade80'},
+            ].map(s=>(
+              <div key={s.label} style={{background:'rgba(255,255,255,.04)',border:'1px solid rgba(255,255,255,.07)',borderRadius:8,padding:'5px 12px',textAlign:'center'}}>
+                <div style={{fontSize:14,fontWeight:700,color:s.color}}>{s.val}</div>
+                <div style={{fontSize:8,color:'#334155'}}>{s.label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div style={{height:3,borderRadius:2,background:'rgba(255,255,255,.04)',overflow:'hidden',marginTop:8}}>
+          <div style={{height:'100%',width:`${avg}%`,background:'linear-gradient(90deg,#e94560,#f59e0b,#4ade80)',transition:'width .4s'}}/>
+        </div>
+      </header>
+      {view==='network'
+        ? <NetworkView progress={progress} onSet={onSet}/>
+        : <FlowchartView progress={progress} onSet={onSet}/>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
